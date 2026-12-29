@@ -1,0 +1,18 @@
+namespace ncal
+
+test "UTF-8 text has the width that terminals show" {
+    let cases: Vec<(str, i64)> = [("", 0), ("May", 3), ("März", 4), ("12月", 4), ("e\u{301}", 1), ("الأحد", 4), ("វិច្ឆិកា", 4)]
+    for (text, width) in cases { assert utf8_width(text) == .Some(width) }
+}
+
+test "invalid UTF-8 has no width" {
+    let cases: Vec<Vec<u8>> = [b"\xff", b"\xc3", b"\xc0\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"a\x80"]
+    for text in cases { assert utf8_width(text) == .None }
+}
+
+test "prefixes keep characters whole" {
+    assert std.bytes.eq(utf8_prefix("Monday", 2), "Mo")
+    assert std.bytes.eq(utf8_prefix("月曜日", 2), "月")
+    assert std.bytes.eq(utf8_prefix("月曜日", 3), "月")
+    assert std.bytes.eq(utf8_prefix("e\u{301}e\u{301}e", 2), "e\u{301}e\u{301}")
+}

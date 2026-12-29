@@ -1,0 +1,105 @@
+/// Switches from the Julian to the Gregorian calendar.
+namespace ncal
+
+/// A calendar that is Julian up to the day `last_julian`, and Gregorian after it.
+@derive(Copy, Eq)
+pub struct Reform { pub last_julian: i64 }
+
+/// The calendar is Julian for all supported years.
+pub const NEVER: Reform = Reform { last_julian: std.i64.MAX }
+
+/// The switch in Great Britain and her colonies, always used by cal.
+pub const BRITISH: Reform = Reform { last_julian: (Date { y: 1752, m: 9, d: 2 }).julian_to_day() }
+
+/// Day number of a nominal date, including one in the gap of the reform.
+pub fn Reform.day_of(reform: Reform, date: Date) -> i64 {
+    let day = date.julian_to_day()
+    if day <= reform.last_julian { day } else { date.gregorian_to_day() }
+}
+
+pub fn Reform.date_of(reform: Reform, day: i64) -> Date {
+    if day <= reform.last_julian { day_to_julian(day) } else { day_to_gregorian(day) }
+}
+
+/// Whether the date exists, that is, was not skipped by the reform.
+pub fn Reform.has_date(reform: Reform, date: Date) -> bool {
+    date.is_plausible() && date.y < LAST_YEAR && reform.date_of(reform.day_of(date)) == date
+}
+
+/// The first day that exists on or after the first of the month. The first of the month, or even
+/// the whole month, may have been skipped.
+pub fn Reform.first_of_month(reform: Reform, y: i64, m: i64) -> i64 {
+    let day = reform.day_of(Date { y, m, d: 1 })
+    while true {
+        let date = reform.date_of(day)
+        if date.y > y || (date.y == y && date.m >= m) { return day }
+        day += 1
+    }
+    day
+}
+
+/// A country and the last day it used the Julian calendar.
+pub struct Country {
+    /// Mostly according to ISO 3166.
+    pub code: str
+    pub name: str
+    pub last_julian: Date
+}
+
+pub const COUNTRIES: [Country; 34] = [
+    Country { code: "AL", name: "Albania", last_julian: Date { y: 1912, m: 11, d: 30 } }
+    Country { code: "AT", name: "Austria", last_julian: Date { y: 1583, m: 10, d: 5 } }
+    Country { code: "AU", name: "Australia", last_julian: Date { y: 1752, m: 9, d: 2 } }
+    Country { code: "BE", name: "Belgium", last_julian: Date { y: 1582, m: 12, d: 14 } }
+    Country { code: "BG", name: "Bulgaria", last_julian: Date { y: 1916, m: 3, d: 31 } }
+    Country { code: "CA", name: "Canada", last_julian: Date { y: 1752, m: 9, d: 2 } }
+    Country { code: "CH", name: "Switzerland", last_julian: Date { y: 1655, m: 2, d: 28 } }
+    Country { code: "CN", name: "China", last_julian: Date { y: 1911, m: 12, d: 18 } }
+    Country { code: "CZ", name: "Czech Republic", last_julian: Date { y: 1584, m: 1, d: 6 } }
+    Country { code: "DE", name: "Germany", last_julian: Date { y: 1700, m: 2, d: 18 } }
+    Country { code: "DK", name: "Denmark", last_julian: Date { y: 1700, m: 2, d: 18 } }
+    Country { code: "ES", name: "Spain", last_julian: Date { y: 1582, m: 10, d: 4 } }
+    Country { code: "FI", name: "Finland", last_julian: Date { y: 1753, m: 2, d: 17 } }
+    Country { code: "FR", name: "France", last_julian: Date { y: 1582, m: 12, d: 9 } }
+    Country { code: "GB", name: "United Kingdom", last_julian: Date { y: 1752, m: 9, d: 2 } }
+    Country { code: "GR", name: "Greece", last_julian: Date { y: 1924, m: 3, d: 9 } }
+    Country { code: "HU", name: "Hungary", last_julian: Date { y: 1587, m: 10, d: 21 } }
+    Country { code: "IS", name: "Iceland", last_julian: Date { y: 1700, m: 11, d: 16 } }
+    Country { code: "IT", name: "Italy", last_julian: Date { y: 1582, m: 10, d: 4 } }
+    Country { code: "JP", name: "Japan", last_julian: Date { y: 1918, m: 12, d: 18 } }
+    Country { code: "LT", name: "Lithuania", last_julian: Date { y: 1918, m: 2, d: 1 } }
+    Country { code: "LU", name: "Luxembourg", last_julian: Date { y: 1582, m: 12, d: 14 } }
+    Country { code: "LV", name: "Latvia", last_julian: Date { y: 1918, m: 2, d: 1 } }
+    Country { code: "NL", name: "Netherlands", last_julian: Date { y: 1582, m: 12, d: 14 } }
+    Country { code: "NO", name: "Norway", last_julian: Date { y: 1700, m: 2, d: 18 } }
+    Country { code: "PL", name: "Poland", last_julian: Date { y: 1582, m: 10, d: 4 } }
+    Country { code: "PT", name: "Portugal", last_julian: Date { y: 1582, m: 10, d: 4 } }
+    Country { code: "RO", name: "Romania", last_julian: Date { y: 1919, m: 3, d: 31 } }
+    Country { code: "RU", name: "Russia", last_julian: Date { y: 1918, m: 1, d: 31 } }
+    Country { code: "SI", name: "Slovenia", last_julian: Date { y: 1919, m: 3, d: 4 } }
+    Country { code: "SE", name: "Sweden", last_julian: Date { y: 1753, m: 2, d: 17 } }
+    Country { code: "TR", name: "Turkey", last_julian: Date { y: 1926, m: 12, d: 18 } }
+    Country { code: "US", name: "United States", last_julian: Date { y: 1752, m: 9, d: 2 } }
+    Country { code: "YU", name: "Yugoslavia", last_julian: Date { y: 1919, m: 3, d: 4 } }
+]
+
+pub fn Country.reform(country: Country) -> Reform {
+    Reform { last_julian: country.last_julian.julian_to_day() }
+}
+
+/// The index of the country with exactly this code.
+pub fn country_with_code(code: [u8]) -> Option<u64> {
+    for i in 0..COUNTRIES.len() {
+        if std.bytes.eq(COUNTRIES[i].code, code) { return .Some(i) }
+    }
+    .None
+}
+
+/// The index of the country of a locale name such as `de_DE.UTF-8`, or of the United States.
+pub fn country_of_locale(locale: [u8]) -> u64 {
+    for i in 0..COUNTRIES.len() {
+        let at = std.bytes.find(locale, 0, locale.len(), COUNTRIES[i].code)
+        if at > 0 && at < locale.len() && locale[at - 1] == '_' { return i }
+    }
+    country_with_code("US") ?? 0
+}

@@ -1,0 +1,49 @@
+namespace ncal
+
+test "day numbers convert back to the same dates" {
+    for day in 0..(Date { y: 10000, m: 1, d: 1 }).julian_to_day() {
+        assert day_to_julian(day).julian_to_day() == day
+        assert day_to_gregorian(day).gregorian_to_day() == day
+    }
+}
+
+test "the original reform dropped ten days" {
+    let last = Date { y: 1582, m: 10, d: 4 }.gregorian_to_day()
+    assert day_to_gregorian(last + 1) == Date { y: 1582, m: 10, d: 15 }
+    assert day_to_julian(last + 1) == Date { y: 1582, m: 10, d: 5 }
+}
+
+test "impossible dates are not plausible" {
+    let cases: Vec<(i64, i64, i64)> = [(2024, 13, 1), (2024, 0, 1), (2024, 4, 31), (2023, 2, 29), (-1, 1, 1), (100001, 1, 1)]
+    for (y, m, d) in cases { assert !Date { y, m, d }.is_plausible() }
+}
+
+test "weeks are numbered by their Thursday" {
+    // One full Gregorian leap-year cycle.
+    for y in 2000..2400i64 {
+        let january = Date { y, m: 1, d: 1 }.gregorian_to_day()
+        for day in january - 7..january + 8 {
+            let thursday = day + 3 - weekday(day)
+            let first = Date { y: day_to_gregorian(thursday).y, m: 1, d: 1 }.gregorian_to_day()
+            assert week(day) == 1 + (thursday - first) / 7
+        }
+    }
+}
+
+test "known dates of Easter" {
+    assert western_easter(2000) == Date { y: 2000, m: 4, d: 23 }
+    assert western_easter(2024) == Date { y: 2024, m: 3, d: 31 }
+    assert day_to_gregorian(orthodox_easter(2024)) == Date { y: 2024, m: 5, d: 5 }
+    assert day_to_julian(orthodox_easter(2024)) == Date { y: 2024, m: 4, d: 22 }
+}
+
+test "Easter is a Sunday in spring" {
+    for y in 1..10000i64 {
+        assert weekday(orthodox_easter(y)) == 6
+        if y >= 1583 {
+            let date = western_easter(y)
+            assert weekday(date.gregorian_to_day()) == 6
+            assert (date.m == 3 && date.d >= 22) || (date.m == 4 && date.d <= 25)
+        }
+    }
+}

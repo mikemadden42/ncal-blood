@@ -1,0 +1,10 @@
+Package {
+    name: "ncal"
+    entry: "ncal.main"
+    toolchain: "0.0.26"
+    caps: [.Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["ncal_*"]
+        common: Link { c_sources: ["ncal_sys.c"], libs: ["ncurses"] }
+    }
+}

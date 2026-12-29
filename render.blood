@@ -1,0 +1,234 @@
+/// Layout of consecutive months.
+namespace ncal
+
+/// The control sequences that turn highlighting on and off.
+pub struct Standout { pub on: Vec<u8>, pub off: Vec<u8> }
+
+pub struct Style {
+    /// One line per week as cal, not per weekday as ncal.
+    pub cal: bool
+    pub reform: Reform
+    /// Number days from January 1st.
+    pub day_of_year: bool = false
+    /// Show week numbers (ncal only).
+    pub weeks: bool = false
+    /// The day number to highlight.
+    pub highlight: Option<i64> = .None
+    /// How to highlight. By overstriking if there is none.
+    pub standout: Option<Standout> = .None
+}
+
+/// Width of a day, including at least one leading blank.
+priv fn Style.cell_width(style: Style) -> i64 { if style.day_of_year { 4 } else { 3 } }
+
+/// Months are identified by their number since January of year zero.
+pub fn month_index(y: i64, m: i64) -> i64 { y * 12 + m - 1 }
+priv fn index_year(index: i64) -> i64 { index / 12 }
+priv fn index_month(index: i64) -> i64 { index % 12 + 1 }
+
+/// The days of a month as day numbers, from `first` up to but not including `end`.
+@derive(Copy)
+struct Month { january: i64, first: i64, end: i64 }
+
+priv fn Month.new(reform: Reform, index: i64) -> Month {
+    Month {
+        january: first_day(reform, index - index % 12)
+        first: first_day(reform, index)
+        end: first_day(reform, index + 1)
+    }
+}
+
+priv fn first_day(reform: Reform, index: i64) -> i64 {
+    reform.first_of_month(index_year(index), index_month(index))
+}
+
+/// The Monday on or before the first of the month.
+priv fn Month.first_monday(month: Month) -> i64 { month.first - weekday(month.first) }
+
+pub fn push_blanks(mut out: std.bytes.Bytes, count: i64) {
+    for _ in 0..count { out.push_byte(' ') }
+}
+
+/// Appends a number, right-aligned in the width.
+pub fn push_number(mut out: std.bytes.Bytes, n: i64, width: i64) {
+    let digits = "$n"
+    push_blanks(mut out, width - digits.len().to_i64())
+    out.push_str(digits)
+}
+
+/// Appends one day, or blanks if it is before the month, without the leading blank that separates
+/// it from the previous one.
+priv fn push_day(mut out: std.bytes.Bytes, style: Style, month: Month, day: i64) {
+    let width = style.cell_width() - 1
+    if day < month.first {
+        push_blanks(mut out, width)
+        return
+    }
+    let n = if style.day_of_year { day - month.january + 1 } else { style.reform.date_of(day).d }
+    if style.highlight != .Some(day) {
+        push_number(mut out, n, width)
+    } else if style.standout is .Some(standout) {
+        out.push_bytes(standout.on)
+        push_number(mut out, n, width)
+        out.push_bytes(standout.off)
+    } else {
+        let text = std.bytes.Bytes.new()
+        push_number(mut text, n, width)
+        for c in text.view_of() {
+            out.push_str("_\x08")
+            out.push_byte(c)
+        }
+    }
+}
+
+/// Appends the days of a weekday, from 0 (Monday), for ncal. Returns the width.
+priv fn push_weekday_line(mut out: std.bytes.Bytes, style: Style, month: Month, wd: i64) -> i64 {
+    let width: i64 = 0
+    let day = month.first_monday() + wd
+    while day < month.end {
+        out.push_byte(' ')
+        push_day(mut out, style, month, day)
+        width += style.cell_width()
+        day += 7
+    }
+    width
+}
+
+/// Appends the week numbers for ncal, blank for Julian weeks. Returns the width.
+priv fn push_week_numbers(mut out: std.bytes.Bytes, style: Style, month: Month) -> i64 {
+    let width: i64 = 0
+    let monday = month.first_monday()
+    while monday < month.end {
+        if monday <= style.reform.last_julian {
+            push_blanks(mut out, style.cell_width())
+        } else {
+            push_number(mut out, week(monday), style.cell_width())
+        }
+        width += style.cell_width()
+        monday += 7
+    }
+    width
+}
+
+/// Appends the days of a week, counted from 0, for cal, each in a cell with extra blanks. Returns
+/// the width.
+priv fn push_week_line(mut out: std.bytes.Bytes, style: Style, month: Month, i: i64, extra: i64) -> i64 {
+    let width: i64 = 0
+    let sunday = month.first - (weekday(month.first) + 1) % 7 + 7 * i
+    for day in sunday..std.num.min(month.end, sunday + 7) {
+        // The first column has no separating blank.
+        let gap = if day == sunday { extra } else { extra + 1 }
+        push_blanks(mut out, gap)
+        push_day(mut out, style, month, day)
+        width += gap + style.cell_width() - 1
+    }
+    width
+}
+
+/// Appends the names of the weekdays for cal, from Sunday. Returns the width.
+priv fn push_header(mut out: std.bytes.Bytes, style: Style, weekdays: [Name]) -> i64 {
+    let total: i64 = 0
+    for i in 0..7u64 {
+        let name = weekdays[(i + 6) % 7]
+        let cell = std.num.max(style.cell_width(), name.width + 1)
+        let gap = cell - name.width - (if i == 0 { 1 } else { 0 })
+        push_blanks(mut out, gap)
+        out.push_bytes(name.text)
+        total += gap + name.width
+    }
+    total
+}
+
+/// Width of a month's name, along with its year unless that is shown above.
+priv fn title_width(months: [Name], index: i64, year_above: bool) -> i64 {
+    let name_width = months[(index % 12).to_u64()].width
+    if year_above { name_width } else { name_width + 1 + "${index_year(index)}".len().to_i64() }
+}
+
+/// Appends the months from first to last, inclusive, and writes out the buffer whenever it gets
+/// large.
+pub fn push_months(mut out: std.bytes.Bytes, style: Style, first: i64, last: i64) needs { C, std.sys.Stdio } fails { std.sys.IoError } {
+    let months = month_names()
+    let weekdays = weekday_names()
+    let label_width = weekdays[0].width
+    let extra = std.num.max(label_width + 1 - style.cell_width(), 0)
+
+    // Seven days, the first one without a leading blank, or up to six weeks.
+    let month_width = if style.cal { 7 * (style.cell_width() + extra) - 1 } else { 6 * style.cell_width() }
+    let per_row: i64 = match (style.cal, style.day_of_year) {
+        (true, true) => 2,
+        (true, false) | (false, true) => 3,
+        (false, false) => 4,
+    }
+    let gap = if style.cal { 2 } else { 0 }
+
+    // With at least one full row, starting where a row would start in a whole year, years are
+    // shown above the months. Otherwise they follow each name.
+    let year_above = last - first + 1 >= per_row && first % 12 % per_row == 0
+
+    let year_shown: i64 = -1
+    let start = first
+    while start <= last {
+        let end = std.num.min(start + per_row, last + 1)
+
+        // Long titles widen the columns.
+        let title_gap = if !style.cal && end - start > 1 { 1 } else { 0 }
+        let width = month_width
+        for i in start..end { width = std.num.max(width, title_width(months, i, year_above) + title_gap) }
+
+        if start != first { out.push_byte('\n') }
+        let year = index_year(start)
+        if year_above && year != year_shown {
+            let text = "$year"
+            push_blanks(mut out, (per_row * width - text.len().to_i64()) / 2)
+            out.push_str("$text\n")
+            year_shown = year
+        }
+
+        if !style.cal { push_blanks(mut out, label_width + 2) }
+        for i in start..end {
+            let used = title_width(months, i, year_above)
+            let leading = if style.cal { (width - used) / 2 } else { 0 }
+            push_blanks(mut out, leading)
+            out.push_bytes(months[(i % 12).to_u64()].text)
+            if !year_above { out.push_str(" ${index_year(i)}") }
+            push_blanks(mut out, width + gap - leading - used)
+        }
+        out.push_byte('\n')
+
+        let row = [Month.new(style.reform, i) for i in start..end]
+        if style.cal {
+            for month in row {
+                let used = push_header(mut out, style, weekdays)
+                push_blanks(mut out, width + gap - used)
+            }
+            out.push_byte('\n')
+            for week in 0..6i64 {
+                for month in row {
+                    let used = push_week_line(mut out, style, month, week, extra)
+                    push_blanks(mut out, width + gap - used)
+                }
+                out.push_byte('\n')
+            }
+        } else {
+            for wd in 0..7i64 {
+                out.push_bytes(weekdays[wd.to_u64()].text)
+                for month in row {
+                    let used = push_weekday_line(mut out, style, month, wd)
+                    push_blanks(mut out, width - used)
+                }
+                out.push_byte('\n')
+            }
+            if style.weeks {
+                push_blanks(mut out, label_width)
+                for month in row {
+                    let used = push_week_numbers(mut out, style, month)
+                    push_blanks(mut out, width - used)
+                }
+                out.push_byte('\n')
+            }
+        }
+        if out.len() > 65536 { flush(mut out)? }
+        start = end
+    }
+}

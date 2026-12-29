@@ -1,0 +1,78 @@
+/// The C library calls that `std` doesn't offer, from `ncal_sys.c`.
+namespace ncal
+
+/// Functions that return text write it to `out`, and return its length, or -1 if there is none.
+extern service C {
+    fn init() -> i32 = "ncal_init"
+    fn time_locale(mut out: [u8]) -> i64 = "ncal_time_locale"
+    fn strftime(spec: [u8], y: i64, m: i64, d: i64, weekday: i64, mut out: [u8]) -> i64 = "ncal_strftime"
+    fn day_first() -> bool = "ncal_day_first"
+    fn parse_month(name: [u8]) -> i64 = "ncal_parse_month"
+    fn capitalize(name: [u8], mut out: [u8]) -> i64 = "ncal_capitalize"
+    fn shorten(name: [u8], columns: i64, mut out: [u8]) -> i64 = "ncal_shorten"
+    fn columns(text: [u8]) -> i64 = "ncal_columns"
+    fn today(mut y: i64, mut m: i64, mut d: i64) = "ncal_today"
+    fn capability(name: [u8], mut out: [u8]) -> i64 = "ncal_capability"
+}
+
+/// Room for any text the functions return.
+const TEXT_MAX: u64 = 1024
+
+priv fn new_text() -> Vec<u8> { Vec.filled(TEXT_MAX, 0u8) }
+
+/// The text that a function wrote to `out`, given what it returned.
+priv fn returned(move out: Vec<u8>, length: i64) -> Option<Vec<u8>> {
+    if length < 0 { return .None }
+    out.truncate(length.to_u64())
+    .Some(out)
+}
+
+/// Adopts the locale of the environment. If that fails, the "C" locale stays in effect.
+pub fn init_locale() needs { C } fails { std.os.Errno } {
+    let code = C.init()
+    if code != 0 { fail std.os.Errno { code } }
+}
+
+/// The name of the locale used for dates.
+pub fn time_locale() -> Vec<u8> needs { C } {
+    let out = new_text()
+    let length = C.time_locale(mut out)
+    returned(move out, length) ?? []
+}
+
+/// `strftime(3)` of a date and its weekday, from 0 (Sunday).
+pub fn strftime(spec: str, date: Date, sunday_based: i64) -> Vec<u8> needs { C } {
+    let out = new_text()
+    let length = C.strftime(spec, date.y, date.m, date.d, sunday_based, mut out)
+    returned(move out, length) ?? []
+}
+
+/// The text with its first character in upper case, or `.None` if it isn't valid in the locale's
+/// encoding.
+pub fn capitalize(name: [u8]) -> Option<Vec<u8>> needs { C } {
+    let out = new_text()
+    let length = C.capitalize(name, mut out)
+    returned(move out, length)
+}
+
+/// The longest prefix of the text that fits in the columns, or `.None` if the text isn't valid in
+/// the locale's encoding.
+pub fn shorten(name: [u8], columns: i64) -> Option<Vec<u8>> needs { C } {
+    let out = new_text()
+    let length = C.shorten(name, columns, mut out)
+    returned(move out, length)
+}
+
+/// The current local date.
+pub fn today() -> Date needs { C } {
+    let (y, m, d) = (0i64, 0i64, 0i64)
+    C.today(mut y, mut m, mut d)
+    Date { y, m, d }
+}
+
+/// The terminal's control sequence for a termcap capability.
+pub fn capability(name: str) -> Option<Vec<u8>> needs { C } {
+    let out = new_text()
+    let length = C.capability(name, mut out)
+    returned(move out, length)
+}

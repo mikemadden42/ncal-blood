@@ -1,0 +1,138 @@
+/// Conversion between dates and day numbers.
+///
+/// A day number counts the days since March 1st of the year zero.
+namespace ncal
+
+/// A calendar date with one-based month and day.
+@derive(Copy, Eq, Show)
+pub struct Date { pub y: i64, pub m: i64, pub d: i64 }
+
+/// Internal representation: the year starts on March 1st, and months and days are zero-based.
+/// Leap days thus fall at the end of the year, so no separate month table is needed for leap years.
+@derive(Copy)
+pub struct InternalDate { y: i64, m: i64, d: i64 }
+
+/// Days elapsed in an internal year before each month, March first.
+const MONTH_STARTS: [i64; 12] = [0, 31, 61, 92, 122, 153, 184, 214, 245, 275, 306, 337]
+/// The same for 1582, when ten days were dropped from October.
+const MONTH_STARTS_1582: [i64; 12] = [0, 31, 61, 92, 122, 153, 184, 214, 235, 265, 296, 327]
+
+/// October 4th 1582, the last Julian day in the original reform.
+const LAST_JULIAN: InternalDate = InternalDate { y: 1582, m: 7, d: 3 }
+const LAST_JULIAN_DAY: i64 = julian_day(LAST_JULIAN)
+
+/// November 17th 1997, a Monday.
+const SOME_MONDAY: i64 = gregorian_day(InternalDate { y: 1997, m: 8, d: 16 })
+
+/// The last year with day numbers. It is only for calculations past the last month that can be
+/// shown, in the year before.
+const LAST_YEAR: i64 = 100000
+
+/// Whether the year is in range and the day fits the Julian month. Gregorian leap rules and dates
+/// skipped by a reform are up to `Reform.has_date`.
+pub fn Date.is_plausible(date: Date) -> bool {
+    let days = match date.m {
+        2 => if date.y % 4 == 0 { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => 0,
+    }
+    date.y >= 0 && date.y <= LAST_YEAR && date.d >= 1 && date.d <= days
+}
+
+priv fn to_internal(date: Date) -> InternalDate requires date.is_plausible() {
+    if date.m > 2 {
+        InternalDate { y: date.y, m: date.m - 3, d: date.d - 1 }
+    } else {
+        InternalDate { y: date.y - 1, m: date.m + 9, d: date.d - 1 }
+    }
+}
+
+priv fn from_internal(date: InternalDate) -> Date {
+    if date.m < 10 {
+        Date { y: date.y, m: date.m + 3, d: date.d + 1 }
+    } else {
+        Date { y: date.y + 1, m: date.m - 9, d: date.d + 1 }
+    }
+}
+
+priv fn julian_day(date: InternalDate) -> i64 {
+    date.d + MONTH_STARTS[date.m.to_u64()] + date.y * 365 + date.y.div_floor(4)
+}
+
+priv fn gregorian_day(date: InternalDate) -> i64 {
+    let day = julian_day(date)
+    if date.y >= 1600 {
+        // Multiples of 100 that aren't multiples of 400 are not leap years.
+        day - 10 - (date.y - 1600) / 100 + (date.y - 1600) / 400
+    } else if day > LAST_JULIAN_DAY {
+        day - 10
+    } else {
+        day
+    }
+}
+
+/// Day number of a date in the Julian calendar.
+pub fn Date.julian_to_day(date: Date) -> i64 { julian_day(to_internal(date)) }
+
+/// Day number of a date in the Gregorian calendar. Dates up to 1582-10-04 are taken to be Julian.
+pub fn Date.gregorian_to_day(date: Date) -> i64 { gregorian_day(to_internal(date)) }
+
+/// Inverse of `Date.julian_to_day`.
+pub fn day_to_julian(day: i64) -> Date {
+    let (y, rest) = split_year(day, julian_day)
+    let m = month_at(rest, MONTH_STARTS)
+    from_internal(InternalDate { y, m, d: rest - MONTH_STARTS[m.to_u64()] })
+}
+
+/// Inverse of `Date.gregorian_to_day`.
+pub fn day_to_gregorian(day: i64) -> Date {
+    let (y, rest) = split_year(day, gregorian_day)
+    if y != LAST_JULIAN.y {
+        let m = month_at(rest, MONTH_STARTS)
+        return from_internal(InternalDate { y, m, d: rest - MONTH_STARTS[m.to_u64()] })
+    }
+    let m = month_at(rest, MONTH_STARTS_1582)
+    let d = rest - MONTH_STARTS_1582[m.to_u64()]
+    // Skip the ten days dropped from October 1582.
+    if m == LAST_JULIAN.m && d > LAST_JULIAN.d { d += 10 }
+    from_internal(InternalDate { y, m, d })
+}
+
+/// The internal year that has the day, and the day's offset in it, given the function that converts
+/// to day numbers.
+priv fn split_year(day: i64, to_day: InternalDate -> i64) -> (i64, i64) requires day >= -60 {
+    // The estimate is never too small, so search downwards.
+    let y = day / 365
+    let start = to_day(InternalDate { y, m: 0, d: 0 })
+    while start > day {
+        y -= 1
+        start = to_day(InternalDate { y, m: 0, d: 0 })
+    }
+    (y, day - start)
+}
+
+/// The zero-based month of a day's offset in a year.
+priv fn month_at(rest: i64, starts: [i64]) -> i64 {
+    let m = 11
+    while starts[m.to_u64()] > rest { m -= 1 }
+    m
+}
+
+/// Weekday of a day number, from 0 (Monday) to 6 (Sunday).
+pub fn weekday(day: i64) -> i64 { (day - SOME_MONDAY).rem_floor(7) }
+
+/// Week number of a day in the Gregorian calendar. Weeks start on Monday, and week 1 is the first
+/// with at least four days in the new year.
+pub fn week(day: i64) -> i64 {
+    let y = day_to_gregorian(day).y + 1
+    while day < first_week(y) { y -= 1 }
+    (day - first_week(y)) / 7 + 1
+}
+
+/// The first day of week 1 of a year.
+priv fn first_week(y: i64) -> i64 {
+    let january = Date { y, m: 1, d: 1 }.gregorian_to_day()
+    let monday = january - weekday(january)
+    if weekday(january) > 3 { monday + 7 } else { monday }
+}

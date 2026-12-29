@@ -1,0 +1,184 @@
+/// ncal and cal: display a calendar and the date of Easter.
+///
+/// A port of the BSD utilities, Copyright (c) 1997 Wolfgang Helbig; see LICENSE-BSD. The program
+/// behaves like cal if it is invoked by a name that starts with that.
+namespace ncal
+
+const USAGE: str = """
+Usage: cal [general options] [-hjy] [[month] year]
+       cal [general options] [-hj] [-m month] [year]
+       ncal [general options] [-hJjpwy] [-s country_code] [[month] year]
+       ncal [general options] [-hJeo] [year]
+General options: [-NC3] [-A months] [-B months]
+For debug the highlighting: [-H yyyy-mm-dd] [-d yyyy-mm]
+
+"""
+
+/// EX_USAGE from sysexits.h.
+const EX_USAGE: u8 = 64
+
+/// Writes the output so far to stdout, and empties the buffer.
+priv fn flush(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out_no_sigpipe(out)?
+    out.clear()
+}
+
+/// Appends all countries in two columns, with the default marked by an asterisk.
+pub fn push_countries(mut out: std.bytes.Bytes, default_country: u64) {
+    let rows = (COUNTRIES.len() + 1) / 2
+    for i in 0..rows {
+        push_country(mut out, i, default_country)
+        if i + rows < COUNTRIES.len() {
+            push_blanks(mut out, 5)
+            push_country(mut out, i + rows, default_country)
+        }
+        out.push_byte('\n')
+    }
+}
+
+priv fn push_country(mut out: std.bytes.Bytes, i: u64, default_country: u64) {
+    let country = COUNTRIES[i]
+    let date = country.last_julian
+    out.push_byte(if i == default_country { '*' } else { ' ' })
+    out.push_str("${country.code} ${country.name}")
+    push_blanks(mut out, 15 - country.name.len().to_i64())
+    push_number(mut out, date.y, 4)
+    out.push_str(if date.m < 10 { "-0" } else { "-" })
+    out.push_i64(date.m)
+    out.push_str(if date.d < 10 { "-0" } else { "-" })
+    out.push_i64(date.d)
+}
+
+/// The date of Easter to show. Before 1583 there was only the orthodox one.
+priv fn easter_date(y: i64, orthodox: bool, julian_calendar: bool) -> Date {
+    if !orthodox && y >= 1583 {
+        western_easter(y)
+    } else if julian_calendar {
+        day_to_julian(orthodox_easter(y))
+    } else {
+        day_to_gregorian(orthodox_easter(y))
+    }
+}
+
+/// How to highlight on a terminal, if it can.
+priv fn standout() -> Option<Standout> needs { C } {
+    let .Some(on) = capability("so") else { return .None }
+    let .Some(off) = capability("se") else { return .None }
+    .Some(Standout { on, off })
+}
+
+/// Does what the command line asks for.
+priv fn show(cal: bool, args: Vec<std.bytes.Bytes>) needs { C, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let country = country_of_locale(time_locale())
+    let options = Options.parse(args, cal, COUNTRIES[country].reform())?
+    let out = std.bytes.Bytes.new()
+    if options.list_countries {
+        push_countries(mut out, country)
+        flush(mut out)?
+        return
+    }
+    let operands = options.operands.view_of()
+    if operands.len() > 2 || (operands.len() == 2 && options.easter) { fail .Usage }
+
+    let current = options.today ?? today()
+    let given_year = operands.len() > 0
+    let y = if given_year { parse_year(operands[operands.len() - 1])? } else { current.y }
+    let m = current.m
+    let one_month = operands.len() == 2 || options.month.is_some()
+    if one_month {
+        let name: [u8] = if operands.len() == 2 { operands[0] } else { (options.month ?? []) }
+        let month = parse_month(name, y, if given_year { .None } else { .Some(m) })?
+        y = month.0
+        m = month.1
+    }
+    options.check()?
+
+    if options.easter {
+        if y < 1 || y > 9999 {
+            fail .BadValue(quoting("Easter year not in range 1..9999", [], ""))
+        }
+        let date = easter_date(y, options.orthodox, options.julian_calendar)
+        out.push_bytes(strftime(if C.day_first() { "%e %B %Y" } else { "%B %e %Y" }, date, 0))
+        out.push_byte('\n')
+        flush(mut out)?
+        return
+    }
+
+    let before = options.before ?? 0
+    let after = options.after ?? 0
+    if options.whole_year || (given_year && !one_month) {
+        m = 1
+        after = options.after ?? 11
+    } else if options.three_months {
+        before = 1
+        after = 1
+    }
+    // Day numbers start in March of year zero; the end is arbitrary.
+    let first = month_index(y, m) - before
+    let last = month_index(y, m) + after
+    if first < month_index(0, 3) || last > month_index(LAST_YEAR - 1, 12) {
+        fail .BadValue(quoting("months not in range 0-03..99999-12", [], ""))
+    }
+
+    let style = Style {
+        cal: options.cal
+        reform: if options.cal { BRITISH } else { options.reform }
+        day_of_year: options.day_of_year
+        weeks: options.weeks
+    }
+    if !options.no_highlight && std.sys.Stdio.is_tty(1) {
+        style.highlight = .Some(BRITISH.day_of(options.highlight ?? today()))
+        style.standout = standout()
+    }
+    push_months(mut out, style, first, last)?
+    flush(mut out)?
+}
+
+/// Writes to stderr. If that fails, there is nowhere left to report it.
+priv fn write_error(text: [u8]) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_err_bytes(text)
+}
+
+/// Writes a message to stderr after the program's name.
+priv fn complain(name: [u8], message: [u8]) needs { std.sys.Stdio } {
+    let line = quoting("", name, ": ")
+    line.push_bytes(message)
+    line.push_byte('\n')
+    write_error(line)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let invocation = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(b"ncal")
+    let slash = std.bytes.rfind_byte(invocation, '/')
+    let name = invocation.view_of()[(if slash is .Some(at) { at + 1 } else { 0 })..]
+
+    provide { C } {
+        try { init_locale()? } catch {
+            std.os.Errno { code } => complain(name, "setlocale: ${(std.os.Errno { code }).message()}")
+        }
+        try {
+            show(std.bytes.starts_with(name, "cal"), std.os.args_bytes())?
+            0
+        } catch {
+            Refusal.Usage => {
+                write_error(USAGE)
+                EX_USAGE
+            }
+            Refusal.BadOption { message } => {
+                complain(invocation, message)
+                write_error(USAGE)
+                EX_USAGE
+            }
+            Refusal.BadValue { message } => {
+                complain(name, message)
+                EX_USAGE
+            }
+            // The reader has seen enough.
+            std.sys.IoError { kind: .BrokenPipe, .. } => 0
+            std.sys.IoError { kind, .. } => {
+                complain(name, "stdout: ${kind.message()}")
+                1
+            }
+        }
+    }
+}

@@ -1,0 +1,257 @@
+/// The command line's options and the values they take.
+namespace ncal
+
+/// What is wrong with the command line.
+pub enum Refusal {
+    /// The options don't go together, or there are too many operands.
+    Usage
+    /// An option is unknown or lacks its value.
+    BadOption { message: std.bytes.Bytes }
+    /// A value is out of range or malformed.
+    BadValue { message: std.bytes.Bytes }
+}
+
+/// Text with a value from the command line, which need not be UTF-8, in between.
+priv fn quoting(before: str, value: [u8], after: str) -> std.bytes.Bytes {
+    let message = std.bytes.Bytes.new()
+    message.push_str(before)
+    message.push_bytes(value)
+    message.push_str(after)
+    message
+}
+
+pub struct Options {
+    pub cal: bool
+    pub reform: Reform
+    pub julian_calendar: bool = false
+    pub day_of_year: bool = false
+    pub whole_year: bool = false
+    pub weeks: bool = false
+    pub easter: bool = false
+    pub orthodox: bool = false
+    pub list_countries: bool = false
+    pub no_highlight: bool = false
+    pub three_months: bool = false
+    pub before: Option<i64> = .None
+    pub after: Option<i64> = .None
+    pub month: Option<Vec<u8>> = .None
+    /// The date to take for the current one, of which only the month matters.
+    pub today: Option<Date> = .None
+    pub highlight: Option<Date> = .None
+    pub operands: Vec<Vec<u8>> = []
+}
+
+/// The options as for getopt(3): a colon follows those that take a value.
+const OPTIONS: str = "3A:B:Cd:eH:hjJm:Nops:wy"
+const NCAL_OPTIONS: str = "Jeopsw"
+
+/// A leading decimal number, and where the text after it starts.
+@derive(Copy)
+struct Number { value: i64, end: u64 }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Parses a leading number like strtol(3), skipping white space. Numbers beyond any range of
+/// interest are cut off, but stay large.
+priv fn parse_number(text: [u8]) -> Option<Number> {
+    let i: u64 = 0
+    while i < text.len() && (text[i] == ' ' || (text[i] >= '\t' && text[i] <= '\r')) { i += 1 }
+    let negative = i < text.len() && text[i] == '-'
+    if i < text.len() && (text[i] == '-' || text[i] == '+') { i += 1 }
+    let start = i
+    let n: i64 = 0
+    while i < text.len() && is_digit(text[i]) {
+        if n < 1000000000000 { n = n * 10 + (text[i] - '0').to_i64() }
+        i += 1
+    }
+    if i == start { return .None }
+    .Some(Number { value: if negative { -n } else { n }, end: i })
+}
+
+/// A number that is the whole text and in the range.
+priv fn parse_in_range(text: [u8], low: i64, high: i64) -> Option<i64> {
+    let .Some(n) = parse_number(text) else { return .None }
+    if n.end == text.len() && n.value >= low && n.value <= high { .Some(n.value) } else { .None }
+}
+
+/// The number of a -A or -B option.
+priv fn parse_count(text: [u8], option: str) -> i64 fails { Refusal } {
+    let .Some(n) = parse_in_range(text, 1, std.i32.MAX.to_i64()) else {
+        fail .BadValue(quoting("Argument to ", option, " must be positive"))
+    }
+    n
+}
+
+pub fn parse_year(text: [u8]) -> i64 fails { Refusal } {
+    let .Some(y) = parse_in_range(text, 1, 9999) else {
+        fail .BadValue(quoting("year `", text, "' not in range 1..9999"))
+    }
+    y
+}
+
+/// Parses a month's name or number, given the year y, into a year and month. After a number, f or
+/// p stand for the following or preceding such month, relative to `reference` in that year, or to
+/// the same month if there is none.
+pub fn parse_month(text: [u8], y: i64, reference: Option<i64>) -> (i64, i64) needs { C } fails { Refusal } {
+    if parse_number(text) is .Some(n) {
+        let m = n.value
+        let suffix = text[n.end..]
+        if m >= 1 && m <= 12 {
+            let from = reference ?? m
+            if suffix.len() == 0 { return (y, m) }
+            if suffix.len() == 1 && (suffix[0] == 'f' || suffix[0] == 'F') {
+                return (if m <= from { y + 1 } else { y }, m)
+            }
+            if suffix.len() == 1 && (suffix[0] == 'p' || suffix[0] == 'P') {
+                return (if m >= from { y - 1 } else { y }, m)
+            }
+        }
+    }
+    let .Some(m) = parse_month_name(text) else {
+        fail .BadValue(quoting("", text, " is neither a month number (1..12) nor a name"))
+    }
+    (y, m)
+}
+
+/// The value of a field of a date, or 0, which is never valid, if it isn't a number.
+priv fn parse_field(text: [u8]) -> i64 {
+    let value: i64 = 0
+    for c in text {
+        if !is_digit(c) { return 0 }
+        value = value * 10 + (c - '0').to_i64()
+    }
+    value
+}
+
+/// Parses yyyy-mm, or yyyy-m, into the first of the month.
+priv fn parse_year_month(text: [u8]) -> Option<Date> {
+    if text.len() < 6 || text.len() > 7 || text[4] != '-' { return .None }
+    let date = Date { y: parse_field(text[..4]), m: parse_field(text[5..]), d: 1 }
+    if date.y > 0 && date.is_plausible() { .Some(date) } else { .None }
+}
+
+/// Parses yyyy-mm-dd, or yyyy-m--dd.
+priv fn parse_date(text: [u8]) -> Option<Date> {
+    if text.len() != 10 || text[7] != '-' { return .None }
+    let .Some(month) = parse_year_month(text[..7]) else { return .None }
+    let date = Date { d: parse_field(text[8..]), ..month }
+    if BRITISH.has_date(date) { .Some(date) } else { .None }
+}
+
+/// Parses the arguments as getopt(3) does: the options stop at the first operand or after "--".
+/// They also stop at -p, which takes effect whatever follows.
+pub fn Options.parse(args: Vec<std.bytes.Bytes>, cal: bool, reform: Reform) -> Options fails { Refusal } {
+    let options = Options { cal, reform }
+    let next: u64 = 0
+    while next < args.len() {
+        let arg = args[next].view_of()
+        if arg.len() < 2 || arg[0] != '-' { break }
+        next += 1
+        if std.bytes.eq(arg, "--") { break }
+
+        // Several options may share an argument. The value of one is the rest of the argument, or
+        // else the next argument.
+        let at: u64 = 1
+        while at < arg.len() {
+            let option = arg[at]
+            at += 1
+            let spec = std.bytes.find_byte(OPTIONS, 0, OPTIONS.len(), option)
+            if spec == OPTIONS.len() || option == ':' {
+                fail .BadOption(quoting("illegal option -- ", [option], ""))
+            }
+            let value: [u8] = []
+            if spec + 1 < OPTIONS.len() && OPTIONS.byte(spec + 1) == ':' {
+                if at < arg.len() {
+                    value = arg[at..]
+                    at = arg.len()
+                } else if next < args.len() {
+                    value = args[next].view_of()
+                    next += 1
+                } else {
+                    fail .BadOption(quoting("option requires an argument -- ", [option], ""))
+                }
+            }
+            if options.cal && std.bytes.find_byte_opt(NCAL_OPTIONS, option).is_some() { fail .Usage }
+            options.set(option, value)?
+            if options.list_countries { return options }
+        }
+    }
+    options.operands = [args[i].view_of().to_vec() for i in next..args.len()]
+    options
+}
+
+priv fn Options.set(mut options: Options, option: u8, value: [u8]) fails { Refusal } {
+    match option {
+        '3' => { options.three_months = true }
+        'A' => {
+            if options.after.is_some() { fail .BadValue(quoting("Double -A specified", [], "")) }
+            options.after = .Some(parse_count(value, "-A")?)
+        }
+        'B' => {
+            if options.before.is_some() { fail .BadValue(quoting("Double -B specified", [], "")) }
+            options.before = .Some(parse_count(value, "-B")?)
+        }
+        'C' => { options.cal = true }
+        'N' => { options.cal = false }
+        'd' => {
+            let .Some(date) = parse_year_month(value) else {
+                fail .BadValue(quoting("", value, ": invalid month, expected yyyy-mm"))
+            }
+            options.today = .Some(date)
+        }
+        'H' => {
+            let .Some(date) = parse_date(value) else {
+                fail .BadValue(quoting("", value, ": invalid date, expected yyyy-mm-dd"))
+            }
+            options.highlight = .Some(date)
+        }
+        'h' => { options.no_highlight = true }
+        'j' => { options.day_of_year = true }
+        'm' => {
+            if options.month.is_some() { fail .BadValue(quoting("Double -m specified", [], "")) }
+            options.month = .Some(value.to_vec())
+        }
+        'y' => { options.whole_year = true }
+        'J' => {
+            options.reform = NEVER
+            options.julian_calendar = true
+        }
+        'e' => { options.easter = true }
+        'o' => {
+            options.easter = true
+            options.orthodox = true
+        }
+        'p' => { options.list_countries = true }
+        's' => {
+            let .Some(i) = country_with_code(value) else {
+                fail .BadValue(quoting("", value, ": invalid country code"))
+            }
+            options.reform = COUNTRIES[i].reform()
+        }
+        'w' => { options.weeks = true }
+        _ => {}
+    }
+}
+
+/// Refuses combinations that make no sense, given the operands.
+pub fn Options.check(options: Options) fails { Refusal } {
+    let has_range = options.before.is_some() || options.after.is_some()
+    let has_month = options.month.is_some()
+    let given_year = options.operands.len() > 0
+    let given_month = options.operands.len() == 2
+    let refusals = [
+        (options.three_months && has_range, "-3 together with -A and -B is not supported.")
+        (options.three_months && options.whole_year, "-3 together with -y is not supported.")
+        (
+            options.three_months && given_year && !given_month && !has_month,
+            "-3 together with a given year but no given month is not supported.",
+        )
+        (has_month && given_month, "-m together with a given month is not supported.")
+        (options.whole_year && has_month, "-y together with -m is not supported.")
+        (options.whole_year && given_month, "-y together a given month is not supported.")
+        (options.whole_year && has_range, "-y together a -A or -B is not supported.")
+    ]
+    for refusal in refusals {
+        if refusal.0 { fail .BadValue(quoting(refusal.1, [], "")) }
+    }
+}

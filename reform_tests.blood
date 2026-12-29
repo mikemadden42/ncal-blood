@@ -1,0 +1,36 @@
+namespace ncal
+
+test "a reform skips dates" {
+    assert !BRITISH.has_date(Date { y: 1752, m: 9, d: 10 })
+    assert !BRITISH.has_date(Date { y: 1900, m: 2, d: 29 })
+    assert !BRITISH.has_date(Date { y: 100000, m: 1, d: 1 })
+    assert BRITISH.has_date(Date { y: 1700, m: 2, d: 29 })
+    assert NEVER.has_date(Date { y: 1900, m: 2, d: 29 })
+}
+
+test "days around each country's reform are consistent" {
+    for country in COUNTRIES {
+        let reform = country.reform()
+        for day in reform.last_julian - 400..=reform.last_julian + 400 {
+            let date = reform.date_of(day)
+            assert reform.has_date(date)
+            assert reform.day_of(date) == day
+            let first = reform.first_of_month(date.y, date.m)
+            assert first <= day
+            assert reform.date_of(first).m == date.m
+            assert reform.date_of(first - 1).m != date.m
+        }
+    }
+}
+
+test "a reform can skip whole months" {
+    // The day after 9999-05-31 (Julian) is in August (Gregorian).
+    let reform = Reform { last_julian: Date { y: 9999, m: 5, d: 31 }.julian_to_day() }
+    assert reform.first_of_month(9999, 6) == reform.last_julian + 1
+    assert reform.first_of_month(9999, 8) == reform.last_julian + 1
+}
+
+test "locales select a country" {
+    let cases = [("de_DE.UTF-8", "DE"), ("sv_SE.UTF-8", "SE"), ("C", "US"), ("pt_BR.US-ASCII", "US"), ("DE", "US")]
+    for (locale, code) in cases { assert COUNTRIES[country_of_locale(locale)].code == code }
+}

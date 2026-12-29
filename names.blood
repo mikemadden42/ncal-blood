@@ -1,0 +1,136 @@
+/// Names of months and weekdays in the user's locale.
+///
+/// Text is kept as bytes, as the locale's encoding need not be UTF-8.
+namespace ncal
+
+/// A name along with the number of terminal columns it takes.
+@derive(Eq)
+pub struct Name { pub text: Vec<u8>, pub width: i64 }
+
+/// The number of columns that UTF-8 text takes, independent of the locale, or `.None` if it isn't
+/// UTF-8. Besides the widths of characters, this knows the ligatures of the Arabic and the
+/// subscripts of the Khmer script, which occur in names of months and days.
+pub fn utf8_width(text: [u8]) -> Option<i64> {
+    let width: i64 = 0
+    let base: u32 = 0      // the last character that has a width
+    let previous: u32 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let .Ok(char) = (try std.bytes.decode_utf8_at(text, i)) else { return .None }
+        let c: u32 = char.c
+        let columns = std.text.char_width(char.c).to_i64()
+        if columns > 0 {
+            if joins(base, previous, c) {
+                base = 0
+            } else {
+                width += columns
+                base = c
+            }
+        }
+        previous = c
+        i += char.len
+    }
+    .Some(width)
+}
+
+/// Whether a character joins the one before: alef after lam, or a Khmer letter after a coeng.
+priv fn joins(base: u32, previous: u32, c: u32) -> bool {
+    let is_alef = c == 0x622 || c == 0x623 || c == 0x625 || c == 0x627
+    let is_khmer_letter = c >= 0x1780 && c <= 0x17a2
+    (base == 0x644 && is_alef) || (previous == 0x17d2 && is_khmer_letter)
+}
+
+/// The longest prefix of UTF-8 text that fits in the columns.
+pub fn utf8_prefix(text: [u8], columns: i64) -> [u8] {
+    let i: u64 = 0
+    while i < text.len() {
+        let .Ok(char) = (try std.bytes.decode_utf8_at(text, i)) else { break }
+        if (utf8_width(text[..i + char.len]) ?? 0) > columns { break }
+        i += char.len
+    }
+    text[..i]
+}
+
+/// Names text by its width. That of text that isn't UTF-8 is up to the C library.
+pub fn Name.new(move text: Vec<u8>) -> Name needs { C } {
+    let width = utf8_width(text) ?? C.columns(text)
+    if width < 0 { width = text.len().to_i64() }
+    Name { text, width }
+}
+
+/// The name of a month as used without a day, which differs from the one in dates in some languages.
+priv fn plain_month(m: i64) -> Vec<u8> needs { C } {
+    strftime("%OB", Date { y: 1900, m, d: 0 }, 0)
+}
+
+/// Full names of the months, capitalized.
+pub fn month_names() -> Vec<Name> needs { C } {
+    let names: Vec<Name> = []
+    for m in 1..=12i64 {
+        let plain = plain_month(m)
+        if capitalize(plain) is .Some(text) {
+            names.push(Name.new(text.clone()))
+        } else {
+            let width = plain.len().to_i64()
+            names.push(Name { text: plain, width })
+        }
+    }
+    names
+}
+
+/// Names of the weekdays from Monday, all of the same width. They are the usual two-column
+/// abbreviations if those distinguish all seven days.
+pub fn weekday_names() -> Vec<Name> needs { C } {
+    let names = weekday_labels("%a", true)
+    if !are_distinct(names) { names = weekday_labels("%a", false) }
+    if !are_distinct(names) { names = weekday_labels("%A", false) }
+
+    let width: i64 = 2
+    for name in names { width = std.num.max(width, name.width) }
+    let padded: Vec<Name> = []
+    for name in names {
+        let text = Vec.filled((width - name.width).to_u64(), ' ')
+        text.push_bytes(name.text)
+        padded.push(Name { text, width })
+    }
+    padded
+}
+
+priv fn are_distinct(names: [Name]) -> bool {
+    for i in 0..names.len() {
+        for j in 0..i {
+            if names[i] == names[j] { return false }
+        }
+    }
+    true
+}
+
+priv fn weekday_labels(spec: str, short: bool) -> Vec<Name> needs { C } {
+    let labels: Vec<Name> = []
+    for i in 0..7i64 {
+        let name = strftime(spec, Date { y: 1900, m: 1, d: 0 }, (i + 1) % 7)
+        if !short {
+            labels.push(Name.new(move name))
+        } else if utf8_width(name).is_some() {
+            // LC_CTYPE can treat each byte of an LC_TIME UTF-8 name as a character, so shorten
+            // UTF-8 without the C library.
+            labels.push(Name.new(utf8_prefix(name, 2).to_vec()))
+        } else {
+            labels.push(Name.new(shorten(name, 2) ?? name))
+        }
+    }
+    labels
+}
+
+/// Parses the full or abbreviated name of a month into 1 to 12.
+pub fn parse_month_name(text: [u8]) -> Option<i64> needs { C } {
+    if text.len() == 0 { return .None }
+    let names = month_names()
+    for m in 1..=12i64 {
+        if std.bytes.eq(names[(m - 1).to_u64()].text, text) || std.bytes.eq(plain_month(m), text) {
+            return .Some(m)
+        }
+    }
+    let m = C.parse_month(text)
+    if m > 0 { .Some(m) } else { .None }
+}
