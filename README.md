@@ -30,7 +30,7 @@ make test                        # unit tests, and tests/run_tests.sh
 make compare REF=some/directory  # against another ncal and cal
 ```
 
-This needs Blood 0.0.26, Clang 16 or newer, and ncurses, for highlighting.
+This needs Blood 0.0.27, Clang 16 or newer, and ncurses, for highlighting.
 ncurses is part of macOS; on Linux, install its development package (such as
 `libncurses-dev`). If `blood` isn't in your `PATH`, use `make BLOOD=/path/to/blood`.
 
